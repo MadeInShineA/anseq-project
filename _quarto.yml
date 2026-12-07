@@ -1,0 +1,50 @@
+project:
+    type: website
+    resources:
+        - site/notebooks/
+    output-dir: _site
+    pre-render: scripts/generate_qr_code.sh
+    render:
+        - site/index.qmd
+        - site/presentations/presentation.qmd
+
+website:
+    title: "AnSeq Project"
+    repo-url: https://github.com/MadeInShineA/anseq-project/
+    repo-actions: [edit]
+    navbar:
+        left:
+            - href: site/index.qmd
+              text: Home
+            - href: site/presentations/presentation.qmd
+              text: Presentation
+            - href: site/notebooks/notebook.html
+              text: Notebook
+        tools:
+            - icon: github
+              href: https://github.com/MadeInShineA/anseq-project
+              target: _blank
+              text: AnSeq Project GitHub
+
+    page-footer:
+        left: |
+            Made with [Quarto](https://quarto.org/){target="_blank"}
+        center:
+            - text: "Olivier Amacker AnSeq Project | © 2026"
+        right:
+            - icon: github
+              href: https://github.com/MadeInShineA/anseq-project
+              target: _blank
+              aria-label: Project GitHub
+
+format:
+    html:
+        respect-user-color-scheme: true
+        toc: true
+        toc-title: "Table of Content"
+        toc-depth: 4
+        theme:
+            light: [cosmo, site/assets/style/theme.scss]
+            dark: [cosmo, site/assets/style/dark_theme.scss]
+        code-copy: true
+        code-overflow: wrap

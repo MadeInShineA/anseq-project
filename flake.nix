@@ -26,6 +26,8 @@
             uv
             python3
             ruff
+            quarto
+            qrencode
           ];
 
           env.LD_LIBRARY_PATH =

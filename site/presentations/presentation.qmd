@@ -1,0 +1,20 @@
+---
+title: "Presentation"
+author: "Olivier Amacker"
+format:
+  revealjs:
+    theme: [default, ../assets/style/presentation.scss]
+    center: true
+    transition: fade
+    incremental: false
+    slide-number: true
+    preview-links: auto
+    navigation-mode: grid
+    footer: '<a href="../index.qmd" style="color: inherit; text-decoration: none;">Home</a> | Presentation © 2026'
+---
+
+# TODO
+
+# Slides
+
+![Slide deck QR code](../assets/presentation/slide_qr_code.svg){#fig-slide-qr height="200px"}
