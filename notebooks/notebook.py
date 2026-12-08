@@ -35,8 +35,8 @@ def _(mo):
     3. The continuous signals are split into **windows**.
     4. **Time-domain and frequency-domain features** are extracted from each window.
     5. The high-dimensional features are explored with **PCA, t-SNE and UMAP**.
-    6. **KNN, Random Forest and an ANN (MLP)** are trained and compared.
-    7. The models are evaluated with a **leave-one-session-out** cross-validation (confusion matrix) and their performance is interpreted.
+    6. A **random baseline**, **KNN**, a **Random Forest** and an **ANN (MLP)** are trained and compared.
+    7. The models are evaluated with a **leave-one-session-out** cross-validation, scored with the **Matthews correlation coefficient (MCC)** and the macro F1, and their performance is interpreted.
     """)
     return
 
@@ -62,10 +62,10 @@ def _():
     from sklearn.manifold import TSNE
     from sklearn.metrics import (
         ConfusionMatrixDisplay,
-        accuracy_score,
         classification_report,
         confusion_matrix,
         f1_score,
+        matthews_corrcoef,
     )
     from sklearn.model_selection import (
         GridSearchCV,
@@ -88,11 +88,11 @@ def _():
         RandomForestClassifier,
         StandardScaler,
         TSNE,
-        accuracy_score,
         classification_report,
         confusion_matrix,
         f1_score,
         make_pipeline,
+        matthews_corrcoef,
         np,
         os,
         pd,
@@ -299,7 +299,7 @@ def _(duration_seconds, mo, overlap_seconds):
     short **windows** with a small **overlap**. Each window becomes one data point, labelled with
     the activity name.
 
-    Shorter windows give more data points but noisier features; longer windows give more stable
+    Shorter windows give more data points but noisier features, while longer windows give more stable
     features but fewer samples.
 
     - **Window length: {duration_seconds} s.** Long enough to contain several cycles of the periodic activities
@@ -381,7 +381,7 @@ def _():
     from scipy.signal import welch
     from scipy.stats import kurtosis, skew
 
-    # Frequency bands (Hz) of the band-power features; the last band includes its upper edge.
+    # Frequency bands (Hz) of the band-power features. The last band includes its upper edge.
     # Adjust them if your activities have different main frequencies.
     frequency_bands = [(0.5, 3.0), (3.0, 8.0), (8.0, 15.0)]
     return frequency_bands, kurtosis, skew, welch
@@ -1011,7 +1011,7 @@ def _(
 @app.cell(hide_code=True)
 def _(cumulative_variance, mo, n95):
     mo.md(rf"""
-    The first two components are kept for visualisation; they explain
+    The first two components are kept for visualisation. They explain
     {100 * cumulative_variance[1]:.0f} % of the variance ({n95} components are needed to keep 95 %).
     """)
     return
@@ -1070,9 +1070,15 @@ def _(
 @app.cell(hide_code=True)
 def _(mo, perplexity):
     mo.md(rf"""
-    After trying several values, a perplexity of {perplexity} gives the clearest picture: all classes are
-    separated except elevator and subway, which are very similar by nature (almost nothing happens
-    apart from the starts and stops).
+    After trying several values, a perplexity of {perplexity} gives the clearest picture.
+
+    - **Hammer and violin** each form one compact cluster that mixes both sessions.
+    - **Elevator and subway** form a single shared cluster in which both activities and both
+      sessions are mixed. They are very similar by nature (almost nothing happens apart from the
+      starts and stops).
+    - **Running and side steps** do not share a cluster. They form **four separate islands**, one
+      per activity and per session, that never overlap. Within a session the two activities are
+      easy to tell apart, but the same activity looks different from one session to the other.
 
     A few subway windows lie close to the violin cluster. The subway recording contains two stops,
     i.e. two accelerations and two decelerations, which look similar to the violin movement.
@@ -1138,14 +1144,24 @@ def _(mo):
     mo.md(r"""
     **Comparison of the three methods.**
 
-    - **PCA** is linear and struggles to separate subway from elevator, as well as side steps from
-      running.
-    - **t-SNE** gives the best overall separation: elevator and subway remain close but form two
-      distinct groups (the subway windows surround the elevator ones).
-    - **UMAP** separates all the classes well except elevator and subway, which overlap.
+    - **PCA** is linear: hammer is well separated, while elevator, subway and violin lie along the
+      same band. Running and side steps of session 1 share one blob, and those of session 2 lie in
+      a separate band, so in PCA they group by session rather than by activity.
+    - **t-SNE** separates hammer and violin, keeps elevator and subway in one mixed cluster, and
+      splits running and side steps into four islands (one per activity and per session).
+    - **UMAP** gives the most compact clusters and shows the same structure as t-SNE.
 
-    t-SNE is the best to distinguish every class on its own; UMAP is a good choice if the
-    elevator/subway similarity is acceptable.
+    The two "difficult" pairs are difficult for different reasons:
+
+    | | Elevator / subway | Running / side steps |
+    |---|---|---|
+    | **In the projections** | One shared cluster | Four separate islands |
+    | **Within a session** | Hard to separate | Easy to separate |
+    | **Between sessions** | The same activity looks the same | The same activity looks different |
+    | **Expected errors** | The activities are truly similar | The recordings changed between sessions |
+
+    Because the evaluation trains on one session and tests on the other, running and side steps
+    are expected to be hard to recognise, even though they look well separated in the plots.
     """)
     return
 
@@ -1162,28 +1178,62 @@ def _(mo):
 def _(mo, n_inner_folds, sessions):
     _n = len(sessions)
     _inner_now = (
-        "one training session is held out at a time (inner LOSO)"
+        f"With {_n} sessions, each outer fold has {_n - 1} training sessions, so the inner "
+        "loop is a leave-one-session-out."
         if _n >= 3
-        else f"the inner folds are {n_inner_folds} contiguous blocks in time of each recording"
+        else f"With {_n} sessions, each outer fold has a single training session, so the inner "
+        f"folds are the {n_inner_folds} time blocks."
     )
     mo.md(rf"""
     ### 6.0 Leave-one-session-out (LOSO) evaluation
 
     Each activity was recorded in several independent **sessions** (here {_n}:
-    {", ".join(sessions)}). To measure how well a model generalises to a **new recording**, the
-    evaluation is a **leave-one-session-out** cross-validation:
+    {", ".join(f"s{_s}" for _s in sessions)}). To measure how well a model generalises to a
+    **new recording**, the evaluation is a **leave-one-session-out** cross-validation:
 
     - **Outer loop (evaluation):** each session is held out in turn as the test set, and the model
-      is trained on the {_n - 1} other session(s). This gives {_n} folds. The reported score is
+      is trained on the other session(s). This gives {_n} folds. The reported **LOSO score** is
       the mean (± std) over the held-out sessions, and the confusion matrix pools the predictions
       of every held-out session.
     - **Inner loop (hyper-parameter tuning):** inside each outer fold, hyper-parameters are chosen
       on the training sessions only. With several training sessions, one training session is held
       out at a time (inner LOSO). With a single training session, the inner folds are
       {n_inner_folds} contiguous blocks in time of each recording, and training windows that
-      overlap the validation block are purged. With {_n} sessions, {_inner_now}.
+      overlap the validation block are purged. {_inner_now}
 
     The held-out session is never used for any choice, only for the evaluation.
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _(labels, mo):
+    _k = len(labels)
+    mo.md(rf"""
+    ### 6.1 Metrics: MCC and macro F1
+
+    With {_k} activities of unequal size, the **accuracy** is hard to read: a random guess is
+    already right for about 1/{_k} of the windows, and a model that ignores a small activity
+    barely loses any accuracy. Two other scores are used instead.
+
+    | | Macro F1 | Matthews correlation coefficient (MCC) |
+    |---|---|---|
+    | **What it is** | F1 (balance of precision and recall) of each class, averaged with every class counting the same | One correlation between the true and the predicted classes, computed from the whole confusion matrix |
+    | **Range** | 0 to 1 | −1 to 1 (1 = perfect, 0 = chance, < 0 = worse than chance) |
+    | **Chance level** | Depends on the number of classes (about 1/{_k} for {_k} classes) | Always 0 |
+    | **Class weight** | Every class counts the same, whatever its number of windows | Classes count roughly by their number of windows, but always predicting the largest class still scores 0 |
+    | **Per class** | Yes: the F1 of each class shows which one drags it down | No: a single number |
+
+    - The **MCC is the main score**: the hyper-parameters are selected on it, and the best model
+      is the one with the highest MCC. Because its chance level is always 0, it can be compared
+      between the {_k} activities and the coarser activity groups (section 7.1).
+    - The **macro F1** checks that no activity is neglected. An MCC clearly above the macro F1
+      means that the errors are concentrated on a few activities, which count for more in the
+      macro F1 than in the MCC.
+    - An MCC of 0.6 is a correlation, not "60 % correct".
+
+    The random baseline (section 6.2) gives the chance level of both scores on the held-out
+    sessions.
     """)
     return
 
@@ -1198,10 +1248,8 @@ def _(
     overlap_seconds,
     sessions,
 ):
-    n_inner_folds = (
-        5  # used only when a single session is available for training
-    )
-    # number of previous windows that still overlap with a given window
+    n_inner_folds = 5
+
     _step_seconds = duration_seconds - overlap_seconds
     gap_windows = (
         int(np.ceil(overlap_seconds / _step_seconds))
@@ -1265,10 +1313,10 @@ def _(
 @app.cell
 def _(
     GridSearchCV,
-    accuracy_score,
     data_input,
     data_output,
     f1_score,
+    matthews_corrcoef,
     np,
     outer_folds,
     plt,
@@ -1277,7 +1325,7 @@ def _(
         return key.split("__")[-1]
 
     def plot_search(name, search, x_param=None):
-        """CV accuracy (± std) vs one hyper-parameter, one line per combination of the others."""
+        """CV MCC (± std) vs one hyper-parameter, one line per combination of the others."""
         res = search.cv_results_
         keys = list(res["params"][0].keys())
         x_param = x_param or keys[0]
@@ -1352,8 +1400,8 @@ def _(
         ax.set_xticks(range(len(x_values)))
         ax.set_xticklabels([str(v) for v in x_values])
         ax.set_xlabel(_short(x_param))
-        ax.set_ylabel("Inner CV accuracy (training sessions)")
-        ax.set_title(f"{name}: cross-validated accuracy vs {_short(x_param)}")
+        ax.set_ylabel("Inner CV MCC (training sessions)")
+        ax.set_title(f"{name}: cross-validated MCC vs {_short(x_param)}")
         ax.grid(True)
         ax.legend(fontsize="small", loc="upper left", bbox_to_anchor=(1.01, 1))
         plt.tight_layout()
@@ -1367,7 +1415,7 @@ def _(
         """Leave-one-session-out evaluation with nested hyper-parameter tuning.
 
         For each held-out session: grid search on the other sessions (inner CV), refit on all of
-        them, then evaluate on the held-out session. Also plots the inner CV accuracy vs
+        them, then evaluate on the held-out session. Also plots the inner CV MCC vs
         `x_param` (default: the first hyper-parameter of the grid) for every outer fold.
         """
         folds, y_true_all, y_pred_all = [], [], []
@@ -1378,7 +1426,7 @@ def _(
                 estimator,
                 param_grid,
                 cv=fold["inner_cv"],
-                scoring="accuracy",
+                scoring="matthews_corrcoef",
                 n_jobs=-1,
             )
             search.fit(X_tr, y_tr)
@@ -1393,11 +1441,11 @@ def _(
                     ),
                     "search": search,
                     "best_params": search.best_params_,
-                    "inner_cv_accuracy": search.best_score_,
+                    "inner_cv_mcc": search.best_score_,
                     "inner_cv_std": search.cv_results_["std_test_score"][
                         search.best_index_
                     ],
-                    "test_accuracy": accuracy_score(y_te, y_pred),
+                    "test_mcc": matthews_corrcoef(y_te, y_pred),
                     "test_macro_f1": f1_score(y_te, y_pred, average="macro"),
                     "y_true": y_te,
                     "y_pred": y_pred,
@@ -1406,13 +1454,13 @@ def _(
             y_true_all.append(y_te)
             y_pred_all.append(y_pred)
 
-        _acc = np.array([f["test_accuracy"] for f in folds])
+        _mcc = np.array([f["test_mcc"] for f in folds])
         _f1 = np.array([f["test_macro_f1"] for f in folds])
         return {
             "model": name,
             "folds": folds,
-            "loso_accuracy": _acc.mean(),
-            "loso_std": _acc.std(),
+            "loso_mcc": _mcc.mean(),
+            "loso_std": _mcc.std(),
             "loso_macro_f1": _f1.mean(),
             "y_true": np.concatenate(y_true_all),
             "y_pred": np.concatenate(y_pred_all),
@@ -1420,36 +1468,92 @@ def _(
 
     def print_result(result):
         for f in result["folds"]:
-            _params = ", ".join(
-                f"{_short(k)}={v}" for k, v in f["best_params"].items()
-            )
-            print(
-                f"Test session {f['session']}: {_params} | accuracy "
-                f"{f['test_accuracy']:.3f} | macro F1 {f['test_macro_f1']:.3f}"
-            )
+            if "best_params" in f:
+                _params = ", ".join(
+                    f"{_short(k)}={v}" for k, v in f["best_params"].items()
+                )
+                print(f"Test session {f['session']}: {_params}")
         print(
-            f"LOSO accuracy: {result['loso_accuracy']:.3f} ± {result['loso_std']:.3f} "
+            f"LOSO MCC: {result['loso_mcc']:.3f} ± {result['loso_std']:.3f} "
             f"| macro F1: {result['loso_macro_f1']:.3f}"
         )
 
     return print_result, tune_and_evaluate
 
 
+@app.cell(hide_code=True)
+def _(label_dict, mo):
+    mo.md(rf"""
+    ### 6.2 Naive baseline: random guess
+
+    The baseline ignores the features and predicts, for every window, one of the
+    {len(label_dict)} activities chosen **uniformly at random**. It needs no training and gives the
+    chance level of each score on the same held-out sessions as the models. Its scores are averaged
+    over many random draws so that they do not depend on one particular draw. A model is only
+    useful if it is clearly above this baseline.
+    """)
+    return
+
+
 @app.cell
-def _():
-    knn_k_values = list(
-        range(1, 31)
-    )  # values of K compared in the grid search
-    return (knn_k_values,)
+def _(f1_score, matthews_corrcoef, np):
+    n_random_draws = 500
+
+    def random_scores(y_true, classes, n_draws=n_random_draws, seed=0):
+        """Mean MCC and macro F1 of a uniform random guess among `classes` over `n_draws` draws."""
+        _rng = np.random.default_rng(seed)
+        _classes = np.asarray(classes)
+        _mcc, _f1 = [], []
+        for _ in range(n_draws):
+            _pred = _classes[_rng.integers(len(_classes), size=len(y_true))]
+            _mcc.append(matthews_corrcoef(y_true, _pred))
+            _f1.append(
+                f1_score(
+                    y_true,
+                    _pred,
+                    labels=_classes,
+                    average="macro",
+                    zero_division=0,
+                )
+            )
+        return float(np.mean(_mcc)), float(np.mean(_f1))
+
+    return (random_scores,)
+
+
+@app.cell
+def _(data_output, label_dict, np, outer_folds, print_result, random_scores):
+    _folds = []
+    for _fold in outer_folds:
+        _mcc, _f1 = random_scores(
+            data_output[_fold["test"]], sorted(label_dict)
+        )
+        _folds.append(
+            {
+                "session": _fold["session"],
+                "test_mcc": _mcc,
+                "test_macro_f1": _f1,
+            }
+        )
+    _mccs = np.array([_f["test_mcc"] for _f in _folds])
+    baseline_result = {
+        "model": "Random baseline",
+        "folds": _folds,
+        "loso_mcc": _mccs.mean(),
+        "loso_std": _mccs.std(),
+        "loso_macro_f1": np.mean([_f["test_macro_f1"] for _f in _folds]),
+    }
+    print_result(baseline_result)
+    return (baseline_result,)
 
 
 @app.cell(hide_code=True)
 def _(knn_k_values, mo):
     mo.md(rf"""
-    ### 6.1 K-Nearest Neighbours (KNN)
+    ### 6.3 K-Nearest Neighbours (KNN)
 
     KNN predicts the majority class among the K nearest training points. With K = 1 a new point
-    simply takes the class of its closest neighbour (low bias, high variance); with K = number of
+    simply takes the class of its closest neighbour (low bias, high variance). With K = number of
     data points − 1 it always predicts the overall majority class. K therefore controls the
     bias/variance trade-off, and values from {min(knn_k_values)} to {max(knn_k_values)} are compared with cross-validation.
 
@@ -1459,6 +1563,12 @@ def _(knn_k_values, mo):
     session is used once at the end of each LOSO fold.
     """)
     return
+
+
+@app.cell
+def _():
+    knn_k_values = list(range(1, 31))
+    return (knn_k_values,)
 
 
 @app.cell
@@ -1482,7 +1592,7 @@ def _(
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### 6.2 Random Forest
+    ### 6.4 Random Forest
     """)
     return
 
@@ -1562,7 +1672,7 @@ def _(feature_names, mo, np, pretty_feature_names, rf_importances):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### 6.3 Artificial Neural Network (MLP)
+    ### 6.5 Artificial Neural Network (MLP)
     """)
     return
 
@@ -1606,7 +1716,7 @@ def _(mo):
 
 
 @app.cell
-def _(ann_result, knn_result, mo, rf_result):
+def _(ann_result, baseline_result, knn_result, label_dict, mo, rf_result):
     model_results = [knn_result, rf_result, ann_result]
 
     def _fmt_params(params):
@@ -1614,31 +1724,29 @@ def _(ann_result, knn_result, mo, rf_result):
             f"`{k.split('__')[-1]}={v}`" for k, v in params.items()
         )
 
-    def _fold_cells(r):
-        return " / ".join(f"{f['test_accuracy']:.3f}" for f in r["folds"])
-
     def _fold_params(r):
+        if r is baseline_result:
+            return f"uniform random guess among {len(label_dict)} activities"
         return "<br>".join(
             f"s{f['session']}: {_fmt_params(f['best_params'])}"
             for f in r["folds"]
         )
 
-    _sessions = " / ".join(
-        f"s{f['session']}" for f in model_results[0]["folds"]
-    )
     _rows = "\n".join(
-        f"| {r['model']} | {_fold_params(r)} | {_fold_cells(r)} "
-        f"| {r['loso_accuracy']:.3f} ± {r['loso_std']:.3f} | {r['loso_macro_f1']:.3f} |"
-        for r in model_results
+        f"| {r['model']} | {_fold_params(r)} "
+        f"| {r['loso_mcc']:.3f} ± {r['loso_std']:.3f} | {r['loso_macro_f1']:.3f} |"
+        for r in [baseline_result] + model_results
     )
-    best_result = max(model_results, key=lambda r: r["loso_accuracy"])
+    best_result = max(model_results, key=lambda r: r["loso_mcc"])
 
     comparison_table = (
         "| Model | Best hyper-parameters (per test session) "
-        f"| Test accuracy per session ({_sessions}) | LOSO accuracy | LOSO macro F1 |\n"
-        "|---|---|---|---|---|\n"
+        "| LOSO MCC | LOSO macro F1 |\n"
+        "|---|---|---|---|\n"
         f"{_rows}\n\n"
-        f"Best model (highest LOSO accuracy): **{best_result['model']}**"
+        f"Best model (highest LOSO MCC): **{best_result['model']}**, against an MCC of "
+        f"{baseline_result['loso_mcc']:.3f} and a macro F1 of "
+        f"{baseline_result['loso_macro_f1']:.3f} for the random baseline."
     )
     mo.md(comparison_table)
     return best_result, model_results
@@ -1695,13 +1803,13 @@ def _(best_result, confusion_matrix, label_dict, mo, np):
             _line += f", most often mistaken for *{label_dict[_j]}* ({_off[_i, _j]} windows)"
         _lines.append(_line)
     mo.md(
-        "The best model is the one with the highest LOSO accuracy, i.e. the best accuracy on "
+        "The best model is the one with the highest LOSO MCC, i.e. the best MCC on "
         f"sessions it was not trained on (**{best_result['model']}**, "
-        f"{best_result['loso_accuracy']:.3f}). The confusion matrix pools its predictions on every "
+        f"{best_result['loso_mcc']:.3f}). The confusion matrix pools its predictions on every "
         "held-out session. Recall per activity:\n\n"
         + "\n".join(_lines)
         + "\n\nChoosing the best of several models on the LOSO score makes that one score "
-        "slightly optimistic; with few sessions, this choice is uncertain."
+        "slightly optimistic, and with few sessions this choice is uncertain."
     )
     return
 
@@ -1741,14 +1849,24 @@ def _(activity_groups, best_result, labels, mo):
         f"(**{best_result['model']}**) is **not retrained**: its LOSO predictions are reused and "
         "both the true and the predicted activity are replaced by their group. The scores below "
         "therefore show how well the model recognises the *kind* of activity, and which of its "
-        "errors are confusions inside a group.\n\n"
+        "errors are confusions inside a group. The random baseline is computed again at the group "
+        f"level: a uniform random guess among the {len(_members)} groups.\n\n"
         f"{_lines}{_absent_note}"
     )
     return
 
 
 @app.cell
-def _(accuracy_score, activity_groups, best_result, f1_score, label_dict, np):
+def _(
+    activity_groups,
+    baseline_result,
+    best_result,
+    f1_score,
+    label_dict,
+    matthews_corrcoef,
+    np,
+    random_scores,
+):
     # Group of each class index, and the list of groups in the order of `activity_groups`
     group_of_class = np.array(
         [
@@ -1765,63 +1883,86 @@ def _(accuracy_score, activity_groups, best_result, f1_score, label_dict, np):
     ]
 
     group_folds = []
-    for _f in best_result["folds"]:
+    for _f, _b in zip(best_result["folds"], baseline_result["folds"]):
         _gt, _gp = group_of_class[_f["y_true"]], group_of_class[_f["y_pred"]]
+        _rand_mcc, _rand_f1 = random_scores(_gt, group_names)
         group_folds.append(
             {
                 "session": _f["session"],
-                "activity_accuracy": _f["test_accuracy"],
+                "activity_mcc": _f["test_mcc"],
                 "activity_macro_f1": _f["test_macro_f1"],
-                "group_accuracy": accuracy_score(_gt, _gp),
+                "activity_random_mcc": _b["test_mcc"],
+                "activity_random_macro_f1": _b["test_macro_f1"],
+                "group_mcc": matthews_corrcoef(_gt, _gp),
                 "group_macro_f1": f1_score(
                     _gt, _gp, labels=group_names, average="macro"
                 ),
+                "group_random_mcc": _rand_mcc,
+                "group_random_macro_f1": _rand_f1,
             }
         )
     group_true = group_of_class[best_result["y_true"]]
     group_pred = group_of_class[best_result["y_pred"]]
 
-    for _r in group_folds:
-        print(
-            f"Test session {_r['session']}: group accuracy {_r['group_accuracy']:.3f} "
-            f"| group macro F1 {_r['group_macro_f1']:.3f}"
-        )
+    def _mean(key):
+        return np.mean([_r[key] for _r in group_folds])
+
     print(
-        f"LOSO group accuracy: {np.mean([_r['group_accuracy'] for _r in group_folds]):.3f} "
-        f"± {np.std([_r['group_accuracy'] for _r in group_folds]):.3f} "
-        f"| macro F1: {np.mean([_r['group_macro_f1'] for _r in group_folds]):.3f}"
+        f"LOSO group MCC: {_mean('group_mcc'):.3f} "
+        f"± {np.std([_r['group_mcc'] for _r in group_folds]):.3f} "
+        f"| macro F1: {_mean('group_macro_f1'):.3f}"
+    )
+    print(
+        f"Random baseline (groups): MCC {abs(_mean('group_random_mcc')):.3f} "
+        f"| macro F1: {_mean('group_random_macro_f1'):.3f}"
     )
     return group_folds, group_names, group_of_class, group_pred, group_true
 
 
 @app.cell
 def _(best_result, group_folds, group_names, label_dict, np, plt):
-    # Activity level vs group level, for each held-out session and the LOSO mean
-    _cols = [f"Test s{_r['session']}" for _r in group_folds] + ["LOSO mean"]
+    # Activity level vs group level: LOSO mean ± std, with the random baseline of each level
     _levels = [
         ("activity", f"Activities ({len(label_dict)} classes)", "tab:gray"),
         ("group", f"Groups ({len(group_names)} classes)", "tab:blue"),
     ]
-    _metrics = [("accuracy", "Accuracy"), ("macro_f1", "Macro F1")]
+    _metrics = [("mcc", "MCC"), ("macro_f1", "Macro F1")]
 
-    _fig, _axes = plt.subplots(1, 2, figsize=(12, 4.5), sharey=True)
-    _x = np.arange(len(_cols))
-    _w = 0.38
+    _fig, _axes = plt.subplots(1, 2, figsize=(10, 4.5), sharey=True)
+    _x = np.arange(len(_levels))
     for _ax, (_m, _title) in zip(_axes, _metrics):
-        for _k, (_lvl, _name, _color) in enumerate(_levels):
-            _vals = [_r[f"{_lvl}_{_m}"] for _r in group_folds]
-            _vals.append(np.mean(_vals))
-            _bars = _ax.bar(
-                _x + (_k - 0.5) * _w, _vals, _w, label=_name, color=_color
-            )
-            _ax.bar_label(_bars, fmt="%.2f", fontsize=8, padding=2)
+        _vals = [
+            [_r[f"{_lvl}_{_m}"] for _r in group_folds]
+            for _lvl, _, _ in _levels
+        ]
+        _bars = _ax.bar(
+            _x,
+            [np.mean(_v) for _v in _vals],
+            0.6,
+            yerr=[np.std(_v) for _v in _vals],
+            capsize=4,
+            color=[_c for _, _, _c in _levels],
+        )
+        _ax.bar_label(_bars, fmt="%.2f", fontsize=9, padding=2)
+        _ax.hlines(
+            [
+                np.mean([_r[f"{_lvl}_random_{_m}"] for _r in group_folds])
+                for _lvl, _, _ in _levels
+            ],
+            _x - 0.35,
+            _x + 0.35,
+            colors="black",
+            linestyles="--",
+            linewidth=1.5,
+            label="Random baseline",
+        )
         _ax.set_xticks(_x)
-        _ax.set_xticklabels(_cols)
+        _ax.set_xticklabels([_name for _, _name, _ in _levels])
         _ax.set_title(_title)
-        _ax.set_ylim(0, 1.08)
         _ax.grid(True, axis="y", alpha=0.4)
-    _axes[0].set_ylabel("Score on the held-out session")
-    _axes[0].legend(loc="lower left", fontsize="small")
+    _axes[0].set_ylim(-0.05, 1.1)
+    _axes[0].set_ylabel("LOSO score (mean ± std over held-out sessions)")
+    _axes[0].legend(loc="upper left", fontsize="small")
     _fig.suptitle(
         f"{best_result['model']}: activity level vs group level (LOSO)"
     )
@@ -1902,78 +2043,94 @@ def _(best_result, group_folds, group_names, group_of_class, mo, np):
     _errors = _y_true != _y_pred
     _within = _errors & (group_of_class[_y_true] == group_of_class[_y_pred])
     _share_within = _within.sum() / max(_errors.sum(), 1)
-    _g_acc = np.mean([_r["group_accuracy"] for _r in group_folds])
-    _g_f1 = np.mean([_r["group_macro_f1"] for _r in group_folds])
-    _a_acc = np.mean([_r["activity_accuracy"] for _r in group_folds])
-    _a_f1 = np.mean([_r["activity_macro_f1"] for _r in group_folds])
+
+    def _mean(key):
+        # round then add 0.0 so that a tiny negative value is not shown as -0.000
+        return round(float(np.mean([_r[key] for _r in group_folds])), 3) + 0.0
+
     mo.md(
-        f"At the group level, the LOSO accuracy is **{_g_acc:.3f}** (macro F1 {_g_f1:.3f}), "
-        f"against {_a_acc:.3f} (macro F1 {_a_f1:.3f}) at the activity level. Of the "
+        f"At the group level, the LOSO MCC is **{_mean('group_mcc'):.3f}** (macro F1 "
+        f"{_mean('group_macro_f1'):.3f}), against {_mean('activity_mcc'):.3f} (macro F1 "
+        f"{_mean('activity_macro_f1'):.3f}) at the activity level. Of the "
         f"{_errors.sum()} activity-level errors, **{_within.sum()} ({100 * _share_within:.0f} %)** "
         "are confusions between two activities of the same group.\n\n"
         "The group task is easier: with fewer classes, a random guess is already right more "
-        f"often (1/{len(group_names)} instead of 1/{len(group_of_class)}), so the two levels "
-        "should not be compared as if they were the same task. The activity-level LOSO result "
-        "stays the main measure of the model; the group view shows *where* its errors are."
+        f"often (1/{len(group_names)} instead of 1/{len(group_of_class)}). The macro F1 of the "
+        f"random baseline reflects this ({_mean('group_random_macro_f1'):.3f} for the groups vs "
+        f"{_mean('activity_random_macro_f1'):.3f} for the activities), whereas its MCC stays close "
+        f"to 0 at both levels ({_mean('group_random_mcc'):.3f} and "
+        f"{_mean('activity_random_mcc'):.3f}): the MCC already corrects for chance, which makes the "
+        "two levels easier to compare. The activity-level LOSO result stays the main measure of the "
+        "model, while the group view shows *where* its errors are."
     )
     return
 
 
 @app.cell(hide_code=True)
-def _(mo, model_results):
+def _(baseline_result, label_dict, mo, model_results, np):
     _qualitative = {
         "KNN": ("Easy to interpret", "Very low"),
         "Random Forest": ("Good (feature importances)", "Medium"),
         "ANN (MLP)": ("Hard", "High"),
+        "Random baseline": ("-", "None"),
     }
-    _sessions = [f["session"] for f in model_results[0]["folds"]]
     _header = (
-        "| Model | "
-        + " | ".join(f"Accuracy (test s{_s})" for _s in _sessions)
-        + " | LOSO accuracy | LOSO macro F1 | Interpretability | Cost |\n"
-        + "|"
-        + "---|" * (len(_sessions) + 5)
+        "| Model | LOSO MCC | LOSO macro F1 | Interpretability | Cost |\n"
+        "|---|---|---|---|---|"
     )
     _rows = "\n".join(
-        f"| {r['model']} | "
-        + " | ".join(f"{f['test_accuracy']:.3f}" for f in r["folds"])
-        + f" | {r['loso_accuracy']:.3f} ± {r['loso_std']:.3f} | {r['loso_macro_f1']:.3f} | "
+        f"| {r['model']} "
+        + f"| {r['loso_mcc']:.3f} ± {r['loso_std']:.3f} | {r['loso_macro_f1']:.3f} | "
         + " | ".join(_qualitative.get(r["model"], ("", "")))
         + " |"
-        for r in model_results
+        for r in [baseline_result] + model_results
     )
 
     # Ranking and whether the lead is larger than the session-to-session spread
-    _ranked = sorted(
-        model_results, key=lambda r: r["loso_accuracy"], reverse=True
-    )
+    _ranked = sorted(model_results, key=lambda r: r["loso_mcc"], reverse=True)
     _best, _second = _ranked[0], _ranked[1]
-    _gap = _best["loso_accuracy"] - _second["loso_accuracy"]
+    _gap = _best["loso_mcc"] - _second["loso_mcc"]
     _spread = max(_best["loso_std"], _second["loso_std"])
     _verdict = (
-        f"**{_best['model']}** has the highest LOSO accuracy, but its lead over "
+        f"**{_best['model']}** has the highest LOSO MCC, but its lead over "
         f"{_second['model']} ({_gap:.3f}) is smaller than the spread between held-out sessions "
         f"(± {_spread:.3f}): with this data, no model is clearly better than the others."
         if _gap < _spread
-        else f"**{_best['model']}** has the highest LOSO accuracy, ahead of "
+        else f"**{_best['model']}** has the highest LOSO MCC, ahead of "
         f"{_second['model']} by {_gap:.3f}, more than the spread between held-out sessions "
         f"(± {_spread:.3f})."
     )
 
-    # Accuracy vs macro F1: which model neglects the small classes the most
-    _f1_gap = {
-        r["model"]: r["loso_accuracy"] - r["loso_macro_f1"]
-        for r in model_results
-    }
-    _worst_f1 = max(_f1_gap, key=_f1_gap.get)
-    _worst_f1_r = next(r for r in model_results if r["model"] == _worst_f1)
+    # Balance between activities: macro F1 and the worst recognised activity of each model
     _best_f1_r = max(model_results, key=lambda r: r["loso_macro_f1"])
+
+    def _worst_recall(r):
+        _rec = {
+            label_dict[_c]: np.mean(r["y_pred"][r["y_true"] == _c] == _c)
+            for _c in sorted(label_dict)
+        }
+        _a = min(_rec, key=_rec.get)
+        return _a, _rec[_a]
+
+    _worst = [_worst_recall(r) for r in model_results]
+    _worst_names = {_a for _a, _ in _worst}
+    _worst_text = (
+        f"every model fails on **{_worst[0][0]}** (recall "
+        + ", ".join(
+            f"{r['model']} {_v:.2f}"
+            for r, (_, _v) in zip(model_results, _worst)
+        )
+        + "), so this is a limit of the data rather than of one classifier"
+        if len(_worst_names) == 1
+        else "worst recognised activity of each model: "
+        + ", ".join(
+            f"{r['model']}: {_a} ({_v:.2f})"
+            for r, (_a, _v) in zip(model_results, _worst)
+        )
+    )
 
     # Stability across held-out sessions
     _unstable = max(model_results, key=lambda r: r["loso_std"])
-    _unstable_accs = " and ".join(
-        f"{f['test_accuracy']:.3f}" for f in _unstable["folds"]
-    )
 
     # Hyper-parameters chosen in each fold for KNN
     _knn = next((r for r in model_results if r["model"] == "KNN"), None)
@@ -1995,29 +2152,40 @@ def _(mo, model_results):
             else "."
         )
 
-    _accs = [r["loso_accuracy"] for r in model_results]
+    _mccs = [r["loso_mcc"] for r in model_results]
     mo.md(
         "## 8) Discussion\n\n"
         "### 8.1 Comparison of the classifiers\n\n"
-        "Leave-one-session-out: accuracy on each held-out session, then mean ± std over the "
-        "held-out sessions.\n\n"
+        "LOSO scores: mean ± std over the held-out sessions.\n\n"
         f"{_header}\n{_rows}\n\n"
-        f"- **Ranking.** LOSO accuracies range from {min(_accs):.3f} to {max(_accs):.3f}. "
+        f"- **Against chance.** The random baseline has an MCC of "
+        f"{baseline_result['loso_mcc']:.3f} and a macro F1 of "
+        f"{baseline_result['loso_macro_f1']:.3f}. Every model is above it "
+        f"(lowest LOSO MCC {min(_mccs):.3f}), so the features carry real information about the "
+        "activity.\n"
+        f"- **Ranking.** LOSO MCCs range from {min(_mccs):.3f} to {max(_mccs):.3f}. "
         f"{_verdict}\n"
         f"- **Balance between activities.** {_best_f1_r['model']} has the highest macro F1 "
-        f"({_best_f1_r['loso_macro_f1']:.3f}). The gap between accuracy and macro F1 is largest "
-        f"for {_worst_f1} ({_worst_f1_r['loso_accuracy']:.3f} vs "
-        f"{_worst_f1_r['loso_macro_f1']:.3f}): it does well on the activities with many windows "
-        "but misses some of the smaller ones.\n"
+        f"({_best_f1_r['loso_macro_f1']:.3f}). Over all held-out sessions, {_worst_text}.\n"
         f"- **Stability.** {_unstable['model']} varies the most between held-out sessions "
-        f"({_unstable_accs}), so its result depends strongly on which session it is trained "
-        f"on.{_knn_note}"
+        f"(± {_unstable['loso_std']:.3f}), so its result depends the most on which session it is "
+        f"trained on.{_knn_note}"
     )
     return
 
 
 @app.cell(hide_code=True)
-def _(best_result, group_folds, group_of_class, label_dict, mo, np):
+def _(
+    best_result,
+    group_folds,
+    group_names,
+    group_of_class,
+    group_pred,
+    group_true,
+    label_dict,
+    mo,
+    np,
+):
     _y_true, _y_pred = best_result["y_true"], best_result["y_pred"]
     _errors = _y_true != _y_pred
     _within = _errors & (group_of_class[_y_true] == group_of_class[_y_pred])
@@ -2027,7 +2195,7 @@ def _(best_result, group_folds, group_of_class, label_dict, mo, np):
     for _t, _p in zip(_y_true[_errors], _y_pred[_errors]):
         _pairs[(_t, _p)] = _pairs.get((_t, _p), 0) + 1
     _top = sorted(_pairs.items(), key=lambda kv: kv[1], reverse=True)[:3]
-    _top_text = "; ".join(
+    _top_text = ", ".join(
         f"{label_dict[_t]} predicted as {label_dict[_p]} ({_n} windows)"
         for (_t, _p), _n in _top
     )
@@ -2039,20 +2207,49 @@ def _(best_result, group_folds, group_of_class, label_dict, mo, np):
     }
     _best_act = max(_recall, key=_recall.get)
     _worst_act = min(_recall, key=_recall.get)
-    _g_acc = np.mean([_r["group_accuracy"] for _r in group_folds])
+    _g_mcc = np.mean([_r["group_mcc"] for _r in group_folds])
+
+    # Recall per group and where the windows of the weakest group go
+    _g_recall = {
+        _g: np.mean(group_pred[group_true == _g] == _g) for _g in group_names
+    }
+    _reliable = [_g for _g in group_names if _g_recall[_g] >= 0.9]
+    _weak = min(_g_recall, key=_g_recall.get)
+    _weak_out = group_pred[(group_true == _weak) & (group_pred != _weak)]
+    _weak_dest, _weak_n = np.unique(_weak_out, return_counts=True)
+    _weak_to = _weak_dest[np.argmax(_weak_n)] if len(_weak_n) else None
+    _group_text = (
+        f"At the group level, {' and '.join(f'**{_g}** (recall {_g_recall[_g]:.2f})' for _g in _reliable)} "
+        f"{'is' if len(_reliable) == 1 else 'are'} recognised reliably, but only "
+        f"{100 * _g_recall[_weak]:.0f} % of the **{_weak}** windows are assigned to their group"
+        + (
+            f", and {_weak_n.max()} of them are predicted as *{_weak_to}*."
+            if _weak_to is not None
+            else "."
+        )
+        if _reliable and _g_recall[_weak] < 0.9
+        else "Every group is recognised with a recall of at least 0.9."
+    )
 
     mo.md(
         "### 8.2 Where the errors are\n\n"
         f"For the best model (**{best_result['model']}**), the most frequent confusions are: "
         f"{_top_text}. Over all held-out sessions, {_within.sum()} of its {_errors.sum()} errors "
         f"({100 * _within.sum() / max(_errors.sum(), 1):.0f} %) are between two activities of the "
-        f"same group, and the group of the activity is recognised with an accuracy of "
-        f"{_g_acc:.3f} (section 7.1).\n\n"
-        "The model therefore reliably tells *what kind* of activity is happening (being "
-        "transported, moving on foot, moving the arms). What fails is the distinction inside a "
-        "group, where the movements are physically similar: elevator and subway are both long "
-        "periods of stillness with occasional accelerations, and running and side steps are both "
-        "repeated foot impacts. "
+        f"same group, and the group of the activity is recognised with an MCC of "
+        f"{_g_mcc:.3f} (section 7.1).\n\n"
+        f"{_group_text}\n\n"
+        "Two different causes explain these errors:\n\n"
+        "- **Similar activities.** Elevator and subway are both long periods of stillness with "
+        "occasional accelerations. They share a single cluster in every projection of section 5, "
+        "and the model confuses them in both directions.\n"
+        "- **Differences between sessions.** Running and side steps are easy to tell apart within "
+        "a session, but each activity forms a different island in each session (section 5). A "
+        "model trained on one session meets windows in the other session that look unlike "
+        "anything it learned. There is no shared locomotion cluster to fall back into, so it "
+        "confuses the two activities and even sends many locomotion windows to another group. "
+        "This is most likely due to the phone position or the way the movement was performed, "
+        "not to the classifier.\n\n"
         f"The best recognised activity is **{_best_act}** (recall {_recall[_best_act]:.2f}), the "
         f"worst is **{_worst_act}** (recall {_recall[_worst_act]:.2f})."
     )
@@ -2062,10 +2259,11 @@ def _(best_result, group_folds, group_of_class, label_dict, mo, np):
 @app.cell(hide_code=True)
 def _(duration_seconds, features, mo, sessions, skipped_activities):
     _n = len(sessions)
-    _skipped = (
-        ", ".join(skipped_activities)
+    _missing_note = (
+        "\n- **Missing activities.** Activities without a recording in every session "
+        f"({', '.join(skipped_activities)}) cannot be evaluated with LOSO and are left out."
         if skipped_activities
-        else "none at the moment"
+        else ""
     )
     _counts = {_k: _F.shape[0] for _k, _F in features.items()}
     _smallest = min(_counts, key=_counts.get)
@@ -2088,13 +2286,14 @@ def _(duration_seconds, features, mo, sessions, skipped_activities):
     - **Few and unbalanced windows.** With {duration_seconds} s windows, a recording gives
       between {_counts[_smallest]} windows ({_smallest[0]}, session {_smallest[1]}) and
       {_counts[_largest]} windows ({_largest[0]}, session {_largest[1]}). The activities with few
-      windows weigh little in training and in the accuracy, which is why macro F1 is reported
-      next to it.{_tuning_note}
-    - **Missing activities.** Activities without a recording in every session ({_skipped})
-      cannot be evaluated with LOSO and are left out.
+      windows weigh little in training, and an accuracy would hide the errors made on them. This
+      is why the models are scored with the MCC and the macro F1, which both take every activity
+      into account.{_tuning_note}{_missing_note}
     - **Phone placement.** The phone has to be in the same position and orientation for every
-      recording, which is hard for some activities; a different placement changes the x, y and z
-      channels even for the same movement.
+      recording, which is hard for some activities. A different placement changes the x, y and z
+      channels even for the same movement. The session-specific islands of running and side
+      steps (section 5) are probably a consequence of this, and they cause most of the errors
+      outside the elevator/subway pair.
     - **Device.** The sampling frequency depends on the phone, and a recording made on a
       different phone can be recognised by the device rather than by the activity. All the
       recordings used here come from the same phone.
@@ -2117,13 +2316,14 @@ def _(mo, skipped_activities):
     - **More data:** record more sessions per activity{_record_missing}, ideally by several
       people and with a written recording protocol (phone position, start and stop). With three
       or more sessions, the hyper-parameters can also be tuned with an inner leave-one-session-out.
-    - **Balance the classes:** use class weights or the same number of windows per activity,
-      and select the hyper-parameters on macro F1 instead of accuracy.
+    - **Balance the classes:** use class weights or the same number of windows per activity, so
+      that the small activities weigh as much as the large ones during training.
     - **Orientation-robust features:** rely more on the absolute acceleration, or on features
       that do not change when the phone is rotated, to reduce the differences between sessions.
-    - **Two-stage classification:** first predict the group of activities (which already works
-      well, section 7.1), then use a specialised model for each group (e.g. elevator vs subway)
-      that can focus on the features that separate the two.
+    - **Two-stage classification:** first predict the group of activities, then use a specialised
+      model for each group (e.g. elevator vs subway) that can focus on the features that separate
+      the two. This only helps once the locomotion group itself is recognised across sessions
+      (section 7.1).
     """)
     return
 
