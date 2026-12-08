@@ -20,3 +20,8 @@ section.smaller {
 .aside-footnotes {
   font-size: 0.7em !important;
 }
+
+/* Mermaid measures labels before the slide is scaled: let them overflow instead of clipping */
+.reveal .cell-output-display svg foreignObject {
+  overflow: visible;
+}

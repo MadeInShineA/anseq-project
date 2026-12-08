@@ -1,5 +1,6 @@
 ---
-title: "Presentation"
+title: "Classifying Physical Activities from Smartphone Acceleration"
+subtitle: "Analysis of Sequential Data Project"
 author: "Olivier Amacker"
 format:
   revealjs:
@@ -11,10 +12,202 @@ format:
     preview-links: auto
     navigation-mode: grid
     footer: '<a href="../index.qmd" style="color: inherit; text-decoration: none;">Home</a> | Presentation © 2026'
+mermaid:
+  theme: neutral
 ---
 
-# TODO
+# Resources
 
-# Slides
+:::: {style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 1em; text-align: center;"}
 
-![Slide deck QR code](../assets/presentation/slide_qr_code.svg){#fig-slide-qr height="200px"}
+::: {}
+
+**Slides**
+
+![](../assets/presentation/slide_qr_code.svg){fig-alt="Slide deck QR code" height="220px"}
+
+[Open the slides](https://olivier.amacker.dev/anseq-project/site/presentations/presentation.html){target="_blank"}
+
+:::
+
+::: {}
+
+**Notebook**
+
+![](../assets/presentation/notebook_qr_code.svg){fig-alt="Notebook QR code" height="220px"}
+
+[Open the notebook](https://olivier.amacker.dev/anseq-project/site/notebooks/notebook.html){target="_blank"}
+
+:::
+
+::: {}
+
+**GitHub**
+
+![](../assets/presentation/github_qr_code.svg){fig-alt="GitHub repository QR code" height="220px"}
+
+[Open the repository](https://github.com/MadeInShineA/anseq-project){target="_blank"}
+
+:::
+
+::::
+
+# Introduction
+
+Can a smartphone tell what you are doing from its accelerometer alone?
+
+- 6 activities: **elevator, subway, hammer, violin, running, side steps**
+- Recorded with [Phyphox](https://phyphox.org/){target="_blank"} at 100 Hz, phone always in the same position
+- 2 independent **sessions** per activity
+- Goal: recognise the activity on a **new recording**, not on the one used for training
+
+# Pipeline
+
+```{mermaid}
+%%| fig-width: 11
+flowchart LR
+    A["Phyphox CSV<br/>6 activities × 2 sessions"] --> B["Trim<br/>5 s at each end"]
+    B --> C["Windows<br/>1 s, 50 % overlap"]
+    C --> D["Features<br/>13 × 4 channels = 52"]
+    D --> E["Exploration<br/>PCA, t-SNE, UMAP"]
+    D --> F["Classification<br/>Baseline, KNN, RF, MLP"]
+    F --> G["Evaluation<br/>LOSO, MCC"]
+```
+
+12 recordings (6 activities × 2 sessions) give **2,021 windows** (954 in session 1, 1,067 in session 2).
+
+# Raw Signals
+
+:::: {.columns}
+
+::: {.column width="38%"}
+
+Phyphox, about 100 Hz:
+
+- Linear acc. **x**
+- Linear acc. **y**
+- Linear acc. **z**
+- **Absolute** acc.
+
+In m/s², gravity excluded.
+
+12 recordings of 1 to 4 minutes.
+
+:::
+
+::: {.column width="62%"}
+
+![The 4 channels of the subway recordings (session 1 and 2)](../assets/presentation/raw_signals_subway.png){#fig-raw}
+
+:::
+
+::::
+
+# Feature Extraction
+
+5 s trimmed at each end, then **1 s windows with 50 % overlap**.
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+**Time domain**
+
+- Mean, standard deviation
+- Min, max, peak to peak
+- Skewness, kurtosis
+
+:::
+
+::: {.column width="50%"}
+
+**Frequency domain**
+
+- Dominant frequency
+- Spectral centroid, entropy
+- Power in 0.5–3, 3–8, 8–15 Hz
+
+:::
+
+::::
+
+Each feature on each channel: **13 × 4 = 52 features per window**.
+
+# Exploration: t-SNE and UMAP
+
+::: {layout="[[1, 1]]"}
+
+![t-SNE (perplexity 10)](../assets/presentation/tsne.png){#fig-tsne}
+
+![UMAP](../assets/presentation/umap.png){#fig-umap}
+
+:::
+
+- **Elevator / subway:** one shared cluster, the activities are truly similar
+- **Running / side steps:** four islands, one per activity **and per session**
+
+# Evaluation: Leave-One-Session-Out
+
+```{mermaid}
+%%| fig-width: 11
+flowchart LR
+    subgraph F1["Fold 1"]
+        T2["Train on session 2<br/>tune on 5 time blocks"] --> P1["Test on session 1"]
+    end
+    subgraph F2["Fold 2"]
+        T1["Train on session 1<br/>tune on 5 time blocks"] --> P2["Test on session 2"]
+    end
+    P1 --> R["LOSO score<br/>mean ± std"]
+    P2 --> R
+```
+
+- Tests on a **new recording**, the held-out session is never used for any choice
+- Hyper-parameters are tuned inside each fold, on contiguous time blocks of the training session (overlapping windows purged)
+- Scored with the **MCC** (0 = chance, 1 = perfect, robust to unbalanced classes) and the **macro F1** (each activity counts the same)
+
+# Results
+
+| Model | LOSO MCC | LOSO macro F1 |
+|---|---|---|
+| Random baseline | 0.000 ± 0.000 | 0.159 |
+| KNN | 0.515 ± 0.026 | 0.456 |
+| Random Forest | 0.560 ± 0.066 | 0.488 |
+| **ANN (MLP)** | **0.610 ± 0.018** | **0.573** |
+
+- Every model is far above chance: the features carry real information
+- The ANN leads, but by less than the spread between sessions: **no clear winner**
+
+# Where the Errors Are
+
+:::: {.columns}
+
+::: {.column width="45%"}
+
+![Confusion matrix of the ANN, both held-out sessions](../assets/presentation/confusion_matrix.png){#fig-cm height="480px"}
+
+:::
+
+::: {.column width="55%"}
+
+- **Hammer** 0.99, **violin** 0.89 recall
+- **Elevator ↔ subway:** about 95 windows each way. The activities are similar
+- **Side steps:** recall 0.01, mostly predicted as running or violin. The **sessions** differ, not the classifier
+- By group (transport, arm movement, locomotion) the MCC rises to **0.83**, but locomotion only reaches 0.61 recall
+
+:::
+
+::::
+
+# Conclusion
+
+1. From 52 simple features, all models clearly beat the random baseline (MCC 0.52 to 0.61)
+2. Errors have two causes: **similar activities** (elevator vs subway) and **differences between sessions** (running vs side steps)
+3. With 2 sessions by one person, the choice of the best model stays uncertain
+
+Future work:
+
+- More sessions and people, with a fixed recording protocol
+- Orientation-robust features to reduce the differences between sessions
+- Two-stage classification: first the group, then the activity
+
+# Questions?
