@@ -195,7 +195,7 @@ def _(mo):
 
 @app.cell
 def _(plt, recordings, sessions):
-    activity_of_interest = "subway"  # must be one of `labels`
+    activity_of_interest = "subway"
     _columns = next(iter(recordings.values())).columns
     _colors = ["blue", "orange", "green", "red"]
     # One row per channel, one column per session
@@ -314,7 +314,7 @@ def _(duration_seconds, mo, overlap_seconds):
 
 @app.cell
 def _(np, recordings_cleaned):
-    duration_seconds = 4.5
+    duration_seconds = 1.0
     overlap_seconds = 0.5
     if duration_seconds <= 0 or not 0 <= overlap_seconds < duration_seconds:
         raise ValueError(
